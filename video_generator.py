@@ -1,4 +1,5 @@
 
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -7,8 +8,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 720
 HEIGHT = 1280
-FPS = 30
 DURATION = 3
+FPS = 30
 
 DATA_DIR = Path("data")
 FRAMES_DIR = DATA_DIR / "video_frames"
@@ -31,83 +32,119 @@ def get_font(size, bold=False):
     return ImageFont.load_default()
 
 
+def extract_section(text, label):
+    pattern = rf"{label}\s*:\s*(.*?)(?=\n\S[^:\n]*\s*:|$)"
+    match = re.search(pattern, text, re.IGNORECASE | re.DOTALL)
+
+    if match:
+        return match.group(1).strip()
+
+    return ""
+
+
+def build_script(subject):
+    topic = extract_section(subject, "Sujet") or subject.strip()
+    hook = extract_section(subject, "Accroche")
+    development = extract_section(subject, "Développement")
+    conclusion = extract_section(subject, "Conclusion")
+
+    if not hook:
+        hook = "Attends, tu savais ça ?"
+
+    if "luxe" in topic.lower():
+        scenes = [
+            ("ET SI...", topic),
+            ("LOUIS VUITTON", "Le personnage élégant qui veut toujours montrer son statut."),
+            ("CHANEL", "Le personnage chic, mystérieux et toujours sûr de lui."),
+            ("GUCCI", "Le personnage extravagant qui adore attirer les regards."),
+            ("ET TOI ?", "Quelle marque représente le mieux ta personnalité ?"),
+        ]
+    else:
+        scenes = [
+            ("ET SI...", topic),
+            ("LE DÉBUT", hook),
+            ("L'HISTOIRE", development or "Imagine cette idée comme une histoire."),
+            ("LE MOMENT FORT", "Chaque personnage a son propre caractère et sa propre histoire."),
+            ("ET TOI ?", conclusion or "Qu'en penses-tu ?"),
+        ]
+
+    if hook and "luxe" in topic.lower():
+        scenes[1] = ("ACCROCHE", hook)
+
+    if development and "luxe" in topic.lower():
+        scenes[2] = ("L'HISTOIRE", development)
+
+    if conclusion:
+        scenes[-1] = ("ET TOI ?", conclusion)
+
+    return scenes
+
+
 def draw_centered(draw, text, y, font, fill):
     box = draw.textbbox((0, 0), text, font=font)
     x = (WIDTH - (box[2] - box[0])) // 2
     draw.text((x, y), text, font=font, fill=fill)
 
 
-def make_scene(title, description, number):
+def make_scene(title, description, number, total):
     image = Image.new("RGB", (WIDTH, HEIGHT), "#111111")
     draw = ImageDraw.Draw(image)
 
-    # Fond dégradé
-    top = (12, 12, 18)
-    bottom = (45, 45, 55)
-
     for y in range(HEIGHT):
         ratio = y / HEIGHT
-        color = tuple(
-            int(top[i] * (1 - ratio) + bottom[i] * ratio)
-            for i in range(3)
-        )
-        draw.line((0, y, WIDTH, y), fill=color)
+        shade = int(15 + ratio * 35)
+        draw.line((0, y, WIDTH, y), fill=(shade, shade, shade + 5))
 
     # Décor urbain
     for i in range(8):
         x = i * 100 - 20
-        h = 150 + (i % 3) * 55
+        height = 150 + (i % 3) * 55
         draw.rectangle(
-            (x, 850 - h, x + 85, 850),
+            (x, 850 - height, x + 85, 850),
             fill="#292936"
         )
 
     # Personnage cartoon
-    draw.rounded_rectangle(
-        (210, 390, 510, 760),
-        radius=110,
+    draw.ellipse(
+        (210, 390, 510, 690),
         fill="#eeeeee",
         outline="#ffffff",
         width=8
     )
-
-    draw.ellipse((275, 500, 315, 545), fill="#111111")
-    draw.ellipse((405, 500, 445, 545), fill="#111111")
-
+    draw.ellipse((285, 500, 325, 545), fill="#111111")
+    draw.ellipse((395, 500, 435, 545), fill="#111111")
     draw.arc(
-        (315, 555, 405, 635),
+        (310, 540, 410, 640),
         start=0,
         end=180,
         fill="#111111",
         width=9
     )
 
-    # Titre
     draw_centered(
         draw,
-        title.upper(),
+        title.upper()[:25],
         130,
-        get_font(54, True),
+        get_font(48, True),
         "#ffffff"
     )
 
-    # Description
-    lines = textwrap.wrap(description, width=28)
+    lines = textwrap.wrap(description, width=29)
 
-    for index, line in enumerate(lines[:5]):
+    for index, line in enumerate(lines[:6]):
         draw_centered(
             draw,
             line,
-            900 + index * 65,
-            get_font(34, True),
+            900 + index * 55,
+            get_font(29, True),
             "#ffffff"
         )
 
     draw_centered(
         draw,
-        f"TOUCHLINE STUDIO  |  {number}/5",
+        f"TOUCHLINE STUDIO  |  {number}/{total}",
         1190,
-        get_font(22, True),
+        get_font(20, True),
         "#aaaaaa"
     )
 
@@ -118,18 +155,16 @@ def generate_video(subject, output="data/touchline_video.mp4"):
     DATA_DIR.mkdir(exist_ok=True)
     FRAMES_DIR.mkdir(exist_ok=True)
 
-    scenes = [
-        ("ET SI...", subject),
-        ("PARIS", "Le riche arrogant qui veut toujours être le numéro 1."),
-        ("MARSEILLE", "Le personnage énergique qui ne se laisse jamais faire."),
-        ("LYON", "Le stratège qui réfléchit avant chaque décision."),
-        ("ET TOI ?", "Quelle ville mérite la première place ?"),
-    ]
-
+    scenes = build_script(subject)
     frame_files = []
 
     for index, (title, description) in enumerate(scenes, start=1):
-        image = make_scene(title, description, index)
+        image = make_scene(
+            title,
+            description,
+            index,
+            len(scenes)
+        )
 
         path = FRAMES_DIR / f"scene_{index}.png"
         image.save(path)
@@ -167,7 +202,11 @@ def generate_video(subject, output="data/touchline_video.mp4"):
 
 
 if __name__ == "__main__":
-    result = generate_video(
-        "Et si les villes françaises étaient des personnages ?"
+    video = generate_video(
+        "Sujet : Et si les marques de luxe étaient des personnages ?\n"
+        "Accroche : Attends, tu savais ça ?\n"
+        "Développement : Chaque marque a son propre caractère.\n"
+        "Conclusion : Quelle marque préfères-tu ?"
     )
-    print("Vidéo créée :", result)
+
+    print("Vidéo créée :", video)
