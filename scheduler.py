@@ -1,25 +1,44 @@
 
 import json
 import logging
-from datetime import datetime
 from pathlib import Path
+from datetime import datetime
 
 from config import ADMIN_CHAT_ID
 
 QUEUE_FILE = Path("data/queue.json")
 
+logging.basicConfig(level=logging.INFO)
 
-async def check_due_tasks(context):
-    """Repère les tâches programmées arrivées à échéance."""
+
+def load_queue():
     if not QUEUE_FILE.exists():
-        return
+        return []
 
     try:
-        tasks = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        return json.loads(
+            QUEUE_FILE.read_text(encoding="utf-8")
+        )
     except (json.JSONDecodeError, OSError):
-        logging.exception("Impossible de lire la file d'attente")
+        logging.exception("Impossible de lire la file.")
+        return []
+
+
+def save_queue(tasks):
+    QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    QUEUE_FILE.write_text(
+        json.dumps(tasks, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+async def check_due_tasks(context):
+    if ADMIN_CHAT_ID == 0:
+        logging.warning("ADMIN_CHAT_ID manquant.")
         return
 
+    tasks = load_queue()
     now = datetime.now()
     changed = False
 
@@ -28,22 +47,29 @@ async def check_due_tasks(context):
             continue
 
         try:
-            due = datetime.strptime(task["when"], "%Y-%m-%d %H:%M")
+            scheduled_date = datetime.strptime(
+                task["when"],
+                "%Y-%m-%d %H:%M",
+            )
         except (KeyError, ValueError):
+            task["status"] = "invalid"
+            changed = True
             continue
 
-        if due <= now:
-            task["status"] = "done"
-            changed = True
-
+        if scheduled_date <= now:
             await context.bot.send_message(
                 chat_id=ADMIN_CHAT_ID,
-                text="⏰ Une tâche programmée est arrivée à échéance !\n"
-                     "La publication TikTok automatique reste à connecter."
+                text=(
+                    "⏰ RAPPEL TOUCHLINE STUDIO\n\n"
+                    f"🎬 Tâche : {task.get('idea', 'Sans titre')}\n"
+                    f"📅 Prévue : {task.get('when')}\n\n"
+                    "La tâche est arrivée à échéance.\n"
+                    "La publication TikTok automatique n'est pas encore connectée."
+                ),
             )
 
+            task["status"] = "notified"
+            changed = True
+
     if changed:
-        QUEUE_FILE.write_text(
-            json.dumps(tasks, ensure_ascii=False, indent=2),
-            encoding="utf-8"
-        )
+        save_queue(tasks)
