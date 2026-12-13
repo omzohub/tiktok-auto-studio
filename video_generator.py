@@ -2,34 +2,81 @@
 import os
 import re
 import base64
+import asyncio
 import subprocess
-import textwrap
+import logging
 from pathlib import Path
 
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
-# FORMAT VIDEO
+# ==========================================
+# TOUCHLINE STUDIO
+# ==========================================
+
 WIDTH = 720
 HEIGHT = 1280
-DURATION = 3
 FPS = 30
 
-# DOSSIERS
-DATA_DIR = Path("data")
-FRAMES_DIR = DATA_DIR / "video_frames"
+DATA = Path("data")
+FRAMES = DATA / "video_frames"
+AUDIO = DATA / "audio"
 
-# CLOUDFLARE
-ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
-API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+
 MODEL = "@cf/black-forest-labs/flux-1-schnell"
+VOICE = "fr-FR-HenriNeural"
+
+VISUAL_STYLE = (
+    "Roblox-style blocky 3D animation, "
+    "square geometric faces, non-human game avatars, "
+    "colorful modern streetwear, cinematic lighting"
+)
+
+logging.basicConfig(level=logging.INFO)
+
+
+# ==========================================
+# OUTILS
+# ==========================================
+
+def run(command):
+    subprocess.run(
+        command,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+
+def duration_of(path):
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return max(float(result.stdout.strip()), 2.0)
 
 
 def extract_section(text, label):
-    pattern = rf"{label}\s*:\s*(.*?)(?=\n\S[^:\n]*\s*:|$)"
+    pattern = (
+        rf"{label}\s*:\s*"
+        rf"(.*?)(?=\n\S[^:\n]*\s*:|$)"
+    )
     match = re.search(pattern, text, re.I | re.S)
     return match.group(1).strip() if match else ""
 
+
+# ==========================================
+# SCRIPT VIDEO
+# ==========================================
 
 def build_script(subject):
     topic = extract_section(subject, "Sujet") or subject.strip()
@@ -39,21 +86,20 @@ def build_script(subject):
     ending = extract_section(subject, "Conclusion")
 
     return [
-        ("INTRODUCTION", hook or f"Imagine : {topic}"),
-        ("L'HISTOIRE", story or f"Découvrons l'histoire de {topic}."),
-        (
-            "LE MOMENT FORT",
-            f"Voici ce qu'il faut retenir sur {topic}."
-        ),
-        ("ET TOI ?", ending or "Qu'en penses-tu ?"),
+        ("ATTENDS !", hook or f"Imagine ce qui pourrait arriver avec {topic}."),
+        ("L'HISTOIRE", story or f"Découvrons ensemble l'histoire de {topic}."),
+        ("LE MOMENT FORT", f"Voici ce qu'il faut retenir sur {topic}."),
+        ("ET TOI ?", ending or "Et toi, qu'en penses-tu ?"),
     ]
 
 
+# ==========================================
+# GENERATION IMAGE CLOUDFLARE
+# ==========================================
+
 def generate_image(prompt, destination):
     if not ACCOUNT_ID or not API_TOKEN:
-        raise RuntimeError(
-            "Les secrets Cloudflare sont manquants."
-        )
+        raise RuntimeError("Secrets Cloudflare manquants.")
 
     url = (
         "https://api.cloudflare.com/client/v4/accounts/"
@@ -73,178 +119,396 @@ def generate_image(prompt, destination):
     if not response.ok:
         raise RuntimeError(
             f"Cloudflare erreur {response.status_code}: "
-            f"{response.text[:500]}"
+            f"{response.text[:400]}"
         )
 
-    try:
+    content_type = response.headers.get("content-type", "")
+
+    if "image/" in content_type:
+        image_bytes = response.content
+    else:
         data = response.json()
-    except ValueError:
-        raise RuntimeError(
-            "Cloudflare a renvoyé une réponse illisible."
+        image_data = (
+            data.get("result", {}).get("image")
+            or data.get("image")
         )
 
-    image_data = data.get("result", {}).get("image")
+        if not image_data:
+            raise RuntimeError("Aucune image reçue de Cloudflare.")
 
-    if not image_data:
-        raise RuntimeError(
-            "Cloudflare n'a pas renvoyé d'image."
-        )
-
-    try:
         image_bytes = base64.b64decode(image_data)
-    except Exception as error:
-        raise RuntimeError(
-            "Impossible de décoder l'image reçue."
-        ) from error
 
-    destination.parent.mkdir(exist_ok=True, parents=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(image_bytes)
 
+    with Image.open(destination) as image:
+        image.verify()
 
-def get_font(size, bold=False):
-    path = (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        if bold else
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+# ==========================================
+# STYLE VISUEL
+# ==========================================
+
+def make_prompt(topic, description, number):
+    scenes = [
+        (
+            "Wide French Haussmann street at night, "
+            "town hall in the distance, colorful lanterns, "
+            "balloons and party lights."
+        ),
+        (
+            "Close view of cheerful blocky game characters "
+            "dancing in colorful streetwear and party hats."
+        ),
+        (
+            "Central blocky character wearing a green shirt "
+            "with black circle patterns and blue trousers, "
+            "pink cheeks, smiling, surrounded by colorful avatars."
+        ),
+        (
+            "Wide cinematic view of a festive French town, "
+            "confetti, golden coins, glowing lights and cheering avatars."
+        ),
+    ]
+
+    detail = scenes[(number - 1) % len(scenes)]
+
+    return (
+        f"{VISUAL_STYLE}. "
+        "Nighttime French town party. "
+        "Beige and white Haussmann buildings, iron balconies, "
+        "warm yellow windows, colorful paper lanterns, "
+        "red green blue and yellow string lights, "
+        "large floating balloons, French town hall with columns "
+        "and French flag, blue-grey stone street, confetti. "
+        f"{detail} "
+        f"Story subject: {topic}. "
+        f"Scene action: {description}. "
+        "Vertical 9:16 composition, detailed environment, "
+        "vibrant colors, no text, no watermark."
     )
 
-    if Path(path).exists():
-        return ImageFont.truetype(path, size)
 
-    return ImageFont.load_default()
+def prepare_image(source, destination):
+    image = Image.open(source).convert("RGB")
 
-
-def make_scene(title, description, prompt, number, total):
-    image_path = FRAMES_DIR / f"background_{number}.jpg"
-
-    generate_image(prompt, image_path)
-
-    image = Image.open(image_path).convert("RGB")
-
-    # RECADRAGE VERTICAL
-    image_ratio = image.width / image.height
-    target_ratio = WIDTH / HEIGHT
-
-    if image_ratio > target_ratio:
-        new_width = int(image.height * target_ratio)
-        left = (image.width - new_width) // 2
-        image = image.crop(
-            (left, 0, left + new_width, image.height)
-        )
-    else:
-        new_height = int(image.width / target_ratio)
-        top = (image.height - new_height) // 2
-        image = image.crop(
-            (0, top, image.width, top + new_height)
-        )
-
-    image = image.resize((WIDTH, HEIGHT))
-    draw = ImageDraw.Draw(image, "RGBA")
-
-    # BANDEAU TITRE
-    draw.rectangle(
-        (0, 0, WIDTH, 220),
-        fill=(10, 10, 20, 155)
+    ratio = max(
+        WIDTH / image.width,
+        HEIGHT / image.height,
     )
 
-    # BANDEAU TEXTE
-    draw.rectangle(
-        (0, 900, WIDTH, HEIGHT),
-        fill=(10, 10, 20, 190)
+    image = image.resize((
+        int(image.width * ratio),
+        int(image.height * ratio),
+    ))
+
+    left = (image.width - WIDTH) // 2
+    top = (image.height - HEIGHT) // 2
+
+    image = image.crop((
+        left,
+        top,
+        left + WIDTH,
+        top + HEIGHT,
+    ))
+
+    image.save(destination, quality=95)
+
+
+# ==========================================
+# VOIX OFF FRANCAISE
+# ==========================================
+
+async def create_voice(text, destination):
+    import edge_tts
+
+    communicator = edge_tts.Communicate(
+        text=text,
+        voice=VOICE,
+        rate="+5%",
+        pitch="+0Hz",
     )
 
-    draw.text(
-        (35, 75),
-        title.upper()[:28],
-        font=get_font(43, True),
-        fill="white",
-        stroke_width=2,
-        stroke_fill="#202030",
+    await communicator.save(str(destination))
+
+
+def generate_voice(text, destination):
+    asyncio.run(create_voice(text, destination))
+
+
+# ==========================================
+# SOUS-TITRES ANIMES
+# ==========================================
+
+def ass_time(seconds):
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = seconds % 60
+
+    return f"{hours}:{minutes:02d}:{secs:05.2f}"
+
+
+def create_subtitles(scenes, destination):
+    header = r"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 720
+PlayResY: 1280
+WrapStyle: 2
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,48,&H0000D7FF,&H00FFFFFF,&H00101020,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,45,45,175,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    events = []
+    offset = 0.0
+
+    for scene in scenes:
+        words = scene["description"].split()
+        duration = scene["duration"]
+
+        total_chars = max(sum(len(word) for word in words), 1)
+        karaoke = []
+
+        for word in words:
+            word_duration = max(
+                8,
+                int(duration * len(word) / total_chars * 100),
+            )
+            clean_word = word.replace("{", "").replace("}", "")
+            karaoke.append(r"{\k" + str(word_duration) + "}" + clean_word)
+
+        events.append(
+            "Dialogue: 0,"
+            + ass_time(offset)
+            + ","
+            + ass_time(offset + duration)
+            + ",Default,,0,0,0,,"
+            + " ".join(karaoke)
+        )
+
+        offset += duration
+
+    destination.write_text(
+        header + "\n".join(events),
+        encoding="utf-8",
     )
 
-    lines = textwrap.wrap(description, width=34)
 
-    for i, line in enumerate(lines[:5]):
-        draw.text(
-            (35, 965 + i * 48),
-            line,
-            font=get_font(27, True),
-            fill="white",
+# ==========================================
+# MUSIQUE SYNTHETIQUE ORIGINALE
+# ==========================================
+
+def generate_music(duration, destination):
+    frequencies = [261.63, 329.63, 392.00, 523.25]
+    inputs = []
+
+    for frequency in frequencies:
+        inputs.extend([
+            "-f", "lavfi",
+            "-i",
+            f"sine=frequency={frequency}:sample_rate=44100:duration={duration}",
+        ])
+
+    filters = []
+
+    for index in range(len(frequencies)):
+        filters.append(
+            f"[{index}:a]volume=0.045[a{index}]"
         )
 
-    draw.text(
-        (35, 1205),
-        f"TOUCHLINE STUDIO  •  {number}/{total}",
-        font=get_font(19, True),
-        fill="#d9d9ff",
+    audio_inputs = "".join(
+        f"[a{index}]"
+        for index in range(len(frequencies))
     )
 
-    return image
+    filters.append(
+        audio_inputs
+        + f"amix=inputs={len(frequencies)}:normalize=0,"
+        + "lowpass=f=1500,"
+        + f"afade=t=out:st={max(duration - 1, 0)}:d=1[out]"
+    )
+
+    run([
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", ";".join(filters),
+        "-map", "[out]",
+        "-c:a", "pcm_s16le",
+        str(destination),
+    ])
 
 
-def generate_video(subject, output="data/touchline_video.mp4"):
-    DATA_DIR.mkdir(exist_ok=True)
-    FRAMES_DIR.mkdir(exist_ok=True)
+# ==========================================
+# ZOOM ET TRANSITIONS
+# ==========================================
 
-    scenes = build_script(subject)
-    frame_files = []
+def create_scene_video(image_path, duration, destination):
+    frames = max(60, int(duration * FPS))
+    fade_out_start = max(duration - 0.35, 0)
 
-    topic = extract_section(subject, "Sujet") or subject.strip()
+    video_filter = (
+        f"zoompan="
+        f"z='min(zoom+0.0007,1.08)':"
+        f"d={frames}:"
+        f"s={WIDTH}x{HEIGHT}:"
+        f"fps={FPS},"
+        f"fade=t=in:st=0:d=0.35,"
+        f"fade=t=out:st={fade_out_start}:d=0.35,"
+        f"format=yuv420p"
+    )
 
-    for index, (title, description) in enumerate(scenes, start=1):
-
-        prompt = (
-            "Vertical cinematic 3D animated scene. "
-            "A colorful blocky video game avatar, square head, "
-            "simple geometric face, non-human stylized proportions, "
-            "modern streetwear, expressive pose. "
-            "Not photorealistic, not a real human. "
-            "Vibrant colors, detailed environment, cinematic lighting. "
-            f"Scene about: {topic}. "
-            f"Visual scene: {description}. "
-            "Keep the main character clearly visible."
-        )
-
-        image = make_scene(
-            title,
-            description,
-            prompt,
-            index,
-            len(scenes),
-        )
-
-        path = FRAMES_DIR / f"scene_{index}.jpg"
-        image.save(path, quality=95)
-        frame_files.append(path)
-
-    # PREPARATION DU MONTAGE
-    output_path = Path(output)
-    output_path.parent.mkdir(exist_ok=True, parents=True)
-
-    concat_file = FRAMES_DIR / "scenes.txt"
-
-    with concat_file.open("w", encoding="utf-8") as file:
-        for path in frame_files:
-            file.write(f"file '{path.resolve()}'\n")
-            file.write(f"duration {DURATION}\n")
-
-        file.write(f"file '{frame_files[-1].resolve()}'\n")
-
-    # EXPORT MP4
-    command = [
-        "ffmpeg",
-        "-y",
-        "-f", "concat",
-        "-safe", "0",
-        "-i", str(concat_file),
-        "-vf", f"fps={FPS},format=yuv420p",
+    run([
+        "ffmpeg", "-y",
+        "-loop", "1",
+        "-i", str(image_path),
+        "-t", str(duration),
+        "-vf", video_filter,
+        "-an",
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-pix_fmt", "yuv420p",
+        str(destination),
+    ])
+
+
+# ==========================================
+# GENERATEUR PRINCIPAL
+# ==========================================
+
+def generate_video(subject, output="data/touchline_video.mp4"):
+    DATA.mkdir(exist_ok=True)
+    FRAMES.mkdir(exist_ok=True)
+    AUDIO.mkdir(exist_ok=True)
+
+    script = build_script(subject)
+
+    scenes = []
+    clips = []
+    voices = []
+
+    topic = extract_section(subject, "Sujet") or subject.strip()
+
+    logging.info("Generation des images et des voix...")
+
+    for index, (title, description) in enumerate(script, start=1):
+        raw_image = FRAMES / f"raw_{index}.png"
+        final_image = FRAMES / f"scene_{index}.jpg"
+        voice_file = AUDIO / f"voice_{index}.mp3"
+
+        prompt = make_prompt(topic, description, index)
+
+        generate_image(prompt, raw_image)
+        prepare_image(raw_image, final_image)
+        generate_voice(description, voice_file)
+
+        duration = duration_of(voice_file)
+
+        scenes.append({
+            "title": title,
+            "description": description,
+            "image": final_image,
+            "voice": voice_file,
+            "duration": duration,
+        })
+
+        voices.append(voice_file)
+
+    logging.info("Creation des clips...")
+
+    for index, scene in enumerate(scenes, start=1):
+        clip = FRAMES / f"clip_{index}.mp4"
+
+        create_scene_video(
+            scene["image"],
+            scene["duration"],
+            clip,
+        )
+
+        clips.append(clip)
+
+    # Assemblage des images video.
+    video_list = FRAMES / "videos.txt"
+
+    with video_list.open("w", encoding="utf-8") as file:
+        for clip in clips:
+            file.write(f"file '{clip.resolve()}'\n")
+
+    silent_video = DATA / "silent_video.mp4"
+
+    run([
+        "ffmpeg", "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", str(video_list),
+        "-c", "copy",
+        str(silent_video),
+    ])
+
+    # Assemblage de la narration.
+    audio_list = AUDIO / "voices.txt"
+
+    with audio_list.open("w", encoding="utf-8") as file:
+        for voice in voices:
+            file.write(f"file '{voice.resolve()}'\n")
+
+    narration = AUDIO / "narration.mp3"
+
+    run([
+        "ffmpeg", "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", str(audio_list),
+        "-c:a", "libmp3lame",
+        str(narration),
+    ])
+
+    total_duration = sum(
+        scene["duration"] for scene in scenes
+    )
+
+    music = AUDIO / "music.wav"
+    generate_music(total_duration, music)
+
+    subtitles = DATA / "subtitles.ass"
+    create_subtitles(scenes, subtitles)
+
+    output_path = Path(output)
+    output_path.parent.mkdir(exist_ok=True, parents=True)
+
+    subtitle_filter = (
+        "subtitles="
+        + str(subtitles.resolve()).replace("\\", "/")
+    )
+
+    run([
+        "ffmpeg", "-y",
+        "-i", str(silent_video),
+        "-i", str(narration),
+        "-i", str(music),
+        "-filter_complex",
+        (
+            f"[0:v]{subtitle_filter}[v];"
+            "[1:a]volume=1.0[voice];"
+            "[2:a]volume=0.18[music];"
+            "[voice][music]"
+            "amix=inputs=2:duration=first:dropout_transition=2[a]"
+        ),
+        "-map", "[v]",
+        "-map", "[a]",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-pix_fmt", "yuv420p",
+        "-shortest",
         "-movflags", "+faststart",
         str(output_path),
-    ]
+    ])
 
-    subprocess.run(command, check=True)
+    logging.info("Video terminee : %s", output_path)
 
     return str(output_path)
