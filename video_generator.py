@@ -8,15 +8,21 @@ import logging
 from pathlib import Path
 
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
-# ==========================================
-# TOUCHLINE STUDIO
-# ==========================================
+from config import (
+    VIDEO_WIDTH,
+    VIDEO_HEIGHT,
+    VIDEO_FPS,
+    VISUAL_STYLE,
+    VISUAL_STYLES,
+    VOICE,
+)
 
-WIDTH = 720
-HEIGHT = 1280
-FPS = 30
+# Configuration
+WIDTH = VIDEO_WIDTH
+HEIGHT = VIDEO_HEIGHT
+FPS = VIDEO_FPS
 
 DATA = Path("data")
 FRAMES = DATA / "video_frames"
@@ -24,22 +30,10 @@ AUDIO = DATA / "audio"
 
 ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-
 MODEL = "@cf/black-forest-labs/flux-1-schnell"
-VOICE = "fr-FR-HenriNeural"
-
-VISUAL_STYLE = (
-    "Roblox-style blocky 3D animation, "
-    "square geometric faces, non-human game avatars, "
-    "colorful modern streetwear, cinematic lighting"
-)
 
 logging.basicConfig(level=logging.INFO)
 
-
-# ==========================================
-# OUTILS
-# ==========================================
 
 def run(command):
     subprocess.run(
@@ -67,16 +61,12 @@ def duration_of(path):
 
 def extract_section(text, label):
     pattern = (
-        rf"{label}\s*:\s*"
+        rf"{re.escape(label)}\s*:\s*"
         rf"(.*?)(?=\n\S[^:\n]*\s*:|$)"
     )
     match = re.search(pattern, text, re.I | re.S)
     return match.group(1).strip() if match else ""
 
-
-# ==========================================
-# SCRIPT VIDEO
-# ==========================================
 
 def build_script(subject):
     topic = extract_section(subject, "Sujet") or subject.strip()
@@ -86,16 +76,12 @@ def build_script(subject):
     ending = extract_section(subject, "Conclusion")
 
     return [
-        ("ATTENDS !", hook or f"Imagine ce qui pourrait arriver avec {topic}."),
-        ("L'HISTOIRE", story or f"Découvrons ensemble l'histoire de {topic}."),
-        ("LE MOMENT FORT", f"Voici ce qu'il faut retenir sur {topic}."),
-        ("ET TOI ?", ending or "Et toi, qu'en penses-tu ?"),
+        ("ACCROCHE", hook or f"Imagine ce qui pourrait arriver avec {topic}."),
+        ("DÉCOUVERTE", story or f"Découvrons ensemble {topic}."),
+        ("À RETENIR", f"Voici un élément important à connaître sur {topic}."),
+        ("TON AVIS", ending or "Et toi, qu'en penses-tu ?"),
     ]
 
-
-# ==========================================
-# GENERATION IMAGE CLOUDFLARE
-# ==========================================
 
 def generate_image(prompt, destination):
     if not ACCOUNT_ID or not API_TOKEN:
@@ -145,47 +131,29 @@ def generate_image(prompt, destination):
         image.verify()
 
 
-# ==========================================
-# STYLE VISUEL
-# ==========================================
+def make_prompt(topic, description, number, style=None):
+    selected_style = style or VISUAL_STYLE
 
-def make_prompt(topic, description, number):
-    scenes = [
-        (
-            "Wide French Haussmann street at night, "
-            "town hall in the distance, colorful lanterns, "
-            "balloons and party lights."
-        ),
-        (
-            "Close view of cheerful blocky game characters "
-            "dancing in colorful streetwear and party hats."
-        ),
-        (
-            "Central blocky character wearing a green shirt "
-            "with black circle patterns and blue trousers, "
-            "pink cheeks, smiling, surrounded by colorful avatars."
-        ),
-        (
-            "Wide cinematic view of a festive French town, "
-            "confetti, golden coins, glowing lights and cheering avatars."
-        ),
+    if selected_style in VISUAL_STYLES:
+        selected_style = VISUAL_STYLES[selected_style]
+
+    scene_types = [
+        "A powerful cinematic establishing shot that introduces the subject.",
+        "A detailed visual scene illustrating the main idea.",
+        "A close-up scene showing an important detail related to the subject.",
+        "A memorable final cinematic scene that summarizes the story.",
     ]
 
-    detail = scenes[(number - 1) % len(scenes)]
+    scene = scene_types[(number - 1) % len(scene_types)]
 
     return (
-        f"{VISUAL_STYLE}. "
-        "Nighttime French town party. "
-        "Beige and white Haussmann buildings, iron balconies, "
-        "warm yellow windows, colorful paper lanterns, "
-        "red green blue and yellow string lights, "
-        "large floating balloons, French town hall with columns "
-        "and French flag, blue-grey stone street, confetti. "
-        f"{detail} "
-        f"Story subject: {topic}. "
-        f"Scene action: {description}. "
-        "Vertical 9:16 composition, detailed environment, "
-        "vibrant colors, no text, no watermark."
+        f"{selected_style}. "
+        f"Create a visually engaging scene about: {topic}. "
+        f"Scene description: {description}. "
+        f"Visual direction: {scene} "
+        "Use expressive composition, rich colors, detailed environments, "
+        "professional lighting and clear visual storytelling. "
+        "Vertical 9:16 composition, no text, no watermark."
     )
 
 
@@ -215,10 +183,6 @@ def prepare_image(source, destination):
     image.save(destination, quality=95)
 
 
-# ==========================================
-# VOIX OFF FRANCAISE
-# ==========================================
-
 async def create_voice(text, destination):
     import edge_tts
 
@@ -235,10 +199,6 @@ async def create_voice(text, destination):
 def generate_voice(text, destination):
     asyncio.run(create_voice(text, destination))
 
-
-# ==========================================
-# SOUS-TITRES ANIMES
-# ==========================================
 
 def ass_time(seconds):
     hours = int(seconds // 3600)
@@ -279,7 +239,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 int(duration * len(word) / total_chars * 100),
             )
             clean_word = word.replace("{", "").replace("}", "")
-            karaoke.append(r"{\k" + str(word_duration) + "}" + clean_word)
+            karaoke.append(
+                r"{\k" + str(word_duration) + "}" + clean_word
+            )
 
         events.append(
             "Dialogue: 0,"
@@ -297,10 +259,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         encoding="utf-8",
     )
 
-
-# ==========================================
-# MUSIQUE SYNTHETIQUE ORIGINALE
-# ==========================================
 
 def generate_music(duration, destination):
     frequencies = [261.63, 329.63, 392.00, 523.25]
@@ -342,10 +300,6 @@ def generate_music(duration, destination):
     ])
 
 
-# ==========================================
-# ZOOM ET TRANSITIONS
-# ==========================================
-
 def create_scene_video(image_path, duration, destination):
     frames = max(60, int(duration * FPS))
     fade_out_start = max(duration - 0.35, 0)
@@ -375,31 +329,35 @@ def create_scene_video(image_path, duration, destination):
     ])
 
 
-# ==========================================
-# GENERATEUR PRINCIPAL
-# ==========================================
-
-def generate_video(subject, output="data/touchline_video.mp4"):
+def generate_video(
+    subject,
+    output="data/touchline_video.mp4",
+    style=None,
+):
     DATA.mkdir(exist_ok=True)
-    FRAMES.mkdir(exist_ok=True)
-    AUDIO.mkdir(exist_ok=True)
+    FRAMES.mkdir(parents=True, exist_ok=True)
+    AUDIO.mkdir(parents=True, exist_ok=True)
 
     script = build_script(subject)
+    topic = extract_section(subject, "Sujet") or subject.strip()
 
     scenes = []
     clips = []
     voices = []
 
-    topic = extract_section(subject, "Sujet") or subject.strip()
-
-    logging.info("Generation des images et des voix...")
+    logging.info("Génération des images et des voix...")
 
     for index, (title, description) in enumerate(script, start=1):
         raw_image = FRAMES / f"raw_{index}.png"
         final_image = FRAMES / f"scene_{index}.jpg"
         voice_file = AUDIO / f"voice_{index}.mp3"
 
-        prompt = make_prompt(topic, description, index)
+        prompt = make_prompt(
+            topic,
+            description,
+            index,
+            style,
+        )
 
         generate_image(prompt, raw_image)
         prepare_image(raw_image, final_image)
@@ -417,7 +375,7 @@ def generate_video(subject, output="data/touchline_video.mp4"):
 
         voices.append(voice_file)
 
-    logging.info("Creation des clips...")
+    logging.info("Création des clips...")
 
     for index, scene in enumerate(scenes, start=1):
         clip = FRAMES / f"clip_{index}.mp4"
@@ -430,7 +388,6 @@ def generate_video(subject, output="data/touchline_video.mp4"):
 
         clips.append(clip)
 
-    # Assemblage des images video.
     video_list = FRAMES / "videos.txt"
 
     with video_list.open("w", encoding="utf-8") as file:
@@ -448,7 +405,6 @@ def generate_video(subject, output="data/touchline_video.mp4"):
         str(silent_video),
     ])
 
-    # Assemblage de la narration.
     audio_list = AUDIO / "voices.txt"
 
     with audio_list.open("w", encoding="utf-8") as file:
@@ -509,6 +465,6 @@ def generate_video(subject, output="data/touchline_video.mp4"):
         str(output_path),
     ])
 
-    logging.info("Video terminee : %s", output_path)
+    logging.info("Vidéo terminée : %s", output_path)
 
     return str(output_path)
