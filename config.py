@@ -1,4 +1,22 @@
 
-BOT_TOKEN = "9267659259:AAGExjSEmPfNzC_YTq3EOPNPZJfWuz_66LU"
+import os
 
-ADMIN_CHAT_ID = 8097845584
+# Telegram
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0"))
+
+# Identité Touchline Studio
+BRAND_NAME = "TOUCHLINE STUDIO"
+
+# Format vidéo vertical TikTok
+VIDEO_WIDTH = 720
+VIDEO_HEIGHT = 1280
+VIDEO_FPS = 30
+VIDEO_SCENE_DURATION = 3
+
+# Style visuel
+VISUAL_STYLE = (
+    "3D cartoon game avatar, square blocky head, "
+    "simple geometric face, colorful streetwear, "
+    "vibrant cinematic lighting, detailed environments"
+)
