@@ -19,6 +19,8 @@ from config import (
     VOICE,
 )
 
+from script_writer import generate_script
+
 # Configuration
 WIDTH = VIDEO_WIDTH
 HEIGHT = VIDEO_HEIGHT
@@ -338,7 +340,9 @@ def generate_video(
     FRAMES.mkdir(parents=True, exist_ok=True)
     AUDIO.mkdir(parents=True, exist_ok=True)
 
-    script = build_script(subject)
+    logging.info("Création du script avec l’IA...")
+    script = generate_script(subject)
+
     topic = extract_section(subject, "Sujet") or subject.strip()
 
     scenes = []
