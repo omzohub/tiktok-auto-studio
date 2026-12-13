@@ -2,8 +2,8 @@
 import os
 
 # Telegram
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0"))
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0").strip() or "0")
 
 # Identité Touchline Studio
 BRAND_NAME = "TOUCHLINE STUDIO"
