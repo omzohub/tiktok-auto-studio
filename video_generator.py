@@ -1,9 +1,11 @@
 
+import os
 import re
 import subprocess
 import textwrap
 from pathlib import Path
 
+import requests
 from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 720
@@ -14,138 +16,132 @@ FPS = 30
 DATA_DIR = Path("data")
 FRAMES_DIR = DATA_DIR / "video_frames"
 
-
-def get_font(size, bold=False):
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        if bold else
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
-        if bold else
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-    ]
-
-    for path in paths:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size)
-
-    return ImageFont.load_default()
+ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+MODEL = "@cf/black-forest-labs/flux-1-schnell"
 
 
 def extract_section(text, label):
     pattern = rf"{label}\s*:\s*(.*?)(?=\n\S[^:\n]*\s*:|$)"
-    match = re.search(pattern, text, re.IGNORECASE | re.DOTALL)
-
-    if match:
-        return match.group(1).strip()
-
-    return ""
+    match = re.search(pattern, text, re.I | re.S)
+    return match.group(1).strip() if match else ""
 
 
 def build_script(subject):
     topic = extract_section(subject, "Sujet") or subject.strip()
+
     hook = extract_section(subject, "Accroche")
-    development = extract_section(subject, "Développement")
-    conclusion = extract_section(subject, "Conclusion")
+    story = extract_section(subject, "Développement")
+    ending = extract_section(subject, "Conclusion")
 
-    if not hook:
-        hook = "Attends, tu savais ça ?"
+    return [
+        ("INTRODUCTION", hook or f"Imagine : {topic}"),
+        ("L'HISTOIRE", story or f"Découvrons l'histoire de {topic}."),
+        ("LE MOMENT FORT", f"Voici ce qu'il faut retenir sur {topic}."),
+        ("ET TOI ?", ending or "Qu'en penses-tu ?"),
+    ]
 
-    if "luxe" in topic.lower():
-        scenes = [
-            ("ET SI...", topic),
-            ("LOUIS VUITTON", "Le personnage élégant qui veut toujours montrer son statut."),
-            ("CHANEL", "Le personnage chic, mystérieux et toujours sûr de lui."),
-            ("GUCCI", "Le personnage extravagant qui adore attirer les regards."),
-            ("ET TOI ?", "Quelle marque représente le mieux ta personnalité ?"),
-        ]
+
+def generate_image(prompt, destination):
+    if not ACCOUNT_ID or not API_TOKEN:
+        raise RuntimeError(
+            "Ajoute CLOUDFLARE_ACCOUNT_ID et CLOUDFLARE_API_TOKEN "
+            "dans les secrets GitHub."
+        )
+
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{ACCOUNT_ID}/ai/run/{MODEL}"
+    )
+
+    response = requests.post(
+        url,
+        headers={
+            "Authorization": f"Bearer {API_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        json={"prompt": prompt},
+        timeout=180,
+    )
+
+    if not response.ok:
+        raise RuntimeError(
+            f"Cloudflare a répondu {response.status_code}: "
+            f"{response.text[:500]}"
+        )
+
+    if not response.content.startswith(b"\x89PNG"):
+        raise RuntimeError("La réponse reçue n'est pas une image PNG.")
+
+    destination.write_bytes(response.content)
+
+
+def get_font(size, bold=False):
+    path = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        if bold else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    )
+
+    if Path(path).exists():
+        return ImageFont.truetype(path, size)
+
+    return ImageFont.load_default()
+
+
+def make_scene(title, description, prompt, number, total):
+    image_path = FRAMES_DIR / f"background_{number}.png"
+
+    generate_image(prompt, image_path)
+
+    image = Image.open(image_path).convert("RGB")
+
+    # Recadrage vertical pour TikTok
+    image_ratio = image.width / image.height
+    target_ratio = WIDTH / HEIGHT
+
+    if image_ratio > target_ratio:
+        new_width = int(image.height * target_ratio)
+        left = (image.width - new_width) // 2
+        image = image.crop((left, 0, left + new_width, image.height))
     else:
-        scenes = [
-            ("ET SI...", topic),
-            ("LE DÉBUT", hook),
-            ("L'HISTOIRE", development or "Imagine cette idée comme une histoire."),
-            ("LE MOMENT FORT", "Chaque personnage a son propre caractère et sa propre histoire."),
-            ("ET TOI ?", conclusion or "Qu'en penses-tu ?"),
-        ]
+        new_height = int(image.width / target_ratio)
+        top = (image.height - new_height) // 2
+        image = image.crop((0, top, image.width, top + new_height))
 
-    if hook and "luxe" in topic.lower():
-        scenes[1] = ("ACCROCHE", hook)
+    image = image.resize((WIDTH, HEIGHT))
+    draw = ImageDraw.Draw(image, "RGBA")
 
-    if development and "luxe" in topic.lower():
-        scenes[2] = ("L'HISTOIRE", development)
-
-    if conclusion:
-        scenes[-1] = ("ET TOI ?", conclusion)
-
-    return scenes
-
-
-def draw_centered(draw, text, y, font, fill):
-    box = draw.textbbox((0, 0), text, font=font)
-    x = (WIDTH - (box[2] - box[0])) // 2
-    draw.text((x, y), text, font=font, fill=fill)
-
-
-def make_scene(title, description, number, total):
-    image = Image.new("RGB", (WIDTH, HEIGHT), "#111111")
-    draw = ImageDraw.Draw(image)
-
-    for y in range(HEIGHT):
-        ratio = y / HEIGHT
-        shade = int(15 + ratio * 35)
-        draw.line((0, y, WIDTH, y), fill=(shade, shade, shade + 5))
-
-    # Décor urbain
-    for i in range(8):
-        x = i * 100 - 20
-        height = 150 + (i % 3) * 55
-        draw.rectangle(
-            (x, 850 - height, x + 85, 850),
-            fill="#292936"
-        )
-
-    # Personnage cartoon
-    draw.ellipse(
-        (210, 390, 510, 690),
-        fill="#eeeeee",
-        outline="#ffffff",
-        width=8
-    )
-    draw.ellipse((285, 500, 325, 545), fill="#111111")
-    draw.ellipse((395, 500, 435, 545), fill="#111111")
-    draw.arc(
-        (310, 540, 410, 640),
-        start=0,
-        end=180,
-        fill="#111111",
-        width=9
+    draw.rectangle((0, 0, WIDTH, 220), fill=(10, 10, 20, 155))
+    draw.rectangle(
+        (0, 900, WIDTH, HEIGHT),
+        fill=(10, 10, 20, 190)
     )
 
-    draw_centered(
-        draw,
-        title.upper()[:25],
-        130,
-        get_font(48, True),
-        "#ffffff"
+    draw.text(
+        (35, 75),
+        title.upper()[:28],
+        font=get_font(43, True),
+        fill="white",
+        stroke_width=2,
+        stroke_fill="#202030",
     )
 
-    lines = textwrap.wrap(description, width=29)
+    lines = textwrap.wrap(description, width=34)
 
-    for index, line in enumerate(lines[:6]):
-        draw_centered(
-            draw,
+    for i, line in enumerate(lines[:5]):
+        draw.text(
+            (35, 965 + i * 48),
             line,
-            900 + index * 55,
-            get_font(29, True),
-            "#ffffff"
+            font=get_font(27, True),
+            fill="white",
         )
 
-    draw_centered(
-        draw,
-        f"TOUCHLINE STUDIO  |  {number}/{total}",
-        1190,
-        get_font(20, True),
-        "#aaaaaa"
+    draw.text(
+        (35, 1205),
+        f"TOUCHLINE STUDIO  •  {number}/{total}",
+        font=get_font(19, True),
+        fill="#d9d9ff",
     )
 
     return image
@@ -158,12 +154,27 @@ def generate_video(subject, output="data/touchline_video.mp4"):
     scenes = build_script(subject)
     frame_files = []
 
+    topic = extract_section(subject, "Sujet") or subject.strip()
+
     for index, (title, description) in enumerate(scenes, start=1):
+        prompt = (
+            "Vertical cinematic 3D animated scene. "
+            "A colorful blocky video game avatar, square head, "
+            "simple geometric face, non-human stylized proportions, "
+            "modern streetwear, expressive pose. "
+            "Not photorealistic, not a real human. "
+            "Vibrant colors, detailed environment, cinematic lighting. "
+            f"Scene about: {topic}. "
+            f"Visual scene: {description}. "
+            "Keep the main character clearly visible."
+        )
+
         image = make_scene(
             title,
             description,
+            prompt,
             index,
-            len(scenes)
+            len(scenes),
         )
 
         path = FRAMES_DIR / f"scene_{index}.png"
@@ -183,8 +194,7 @@ def generate_video(subject, output="data/touchline_video.mp4"):
         file.write(f"file '{frame_files[-1].resolve()}'\n")
 
     command = [
-        "ffmpeg",
-        "-y",
+        "ffmpeg", "-y",
         "-f", "concat",
         "-safe", "0",
         "-i", str(concat_file),
@@ -199,14 +209,3 @@ def generate_video(subject, output="data/touchline_video.mp4"):
     subprocess.run(command, check=True)
 
     return str(output_path)
-
-
-if __name__ == "__main__":
-    video = generate_video(
-        "Sujet : Et si les marques de luxe étaient des personnages ?\n"
-        "Accroche : Attends, tu savais ça ?\n"
-        "Développement : Chaque marque a son propre caractère.\n"
-        "Conclusion : Quelle marque préfères-tu ?"
-    )
-
-    print("Vidéo créée :", video)
