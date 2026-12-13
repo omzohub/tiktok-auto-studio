@@ -15,6 +15,7 @@ from telegram.ext import (
 )
 
 from config import BOT_TOKEN, ADMIN_CHAT_ID
+from scheduler import check_due_tasks
 
 logging.basicConfig(level=logging.INFO)
 
@@ -28,7 +29,10 @@ REFERENCES.mkdir(exist_ok=True)
 
 def load_queue():
     if QUEUE_FILE.exists():
-        return json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        try:
+            return json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            logging.exception("Erreur de lecture de la file")
     return []
 
 
@@ -94,30 +98,29 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "create":
         context.user_data["mode"] = "idea"
-        await query.message.reply_text(
-            "🎬 Envoie le sujet de ta vidéo."
-        )
+        await query.message.reply_text("🎬 Envoie le sujet de ta vidéo.")
 
     elif action == "style":
         context.user_data["mode"] = "image"
-        await query.message.reply_text(
-            "🖼️ Envoie ton image de référence."
-        )
+        await query.message.reply_text("🖼️ Envoie ton image de référence.")
 
     elif action == "schedule":
         context.user_data["mode"] = "schedule"
         await query.message.reply_text(
             "📅 Envoie la date et l'heure :\n"
-            "2026-12-20 18:30"
+            "Exemple : 2026-12-20 18:30"
         )
 
     elif action == "queue":
         tasks = load_queue()
+
         if not tasks:
             text = "📂 Aucune tâche enregistrée."
         else:
             text = "📂 TES TÂCHES\n\n" + "\n".join(
-                f"• {item['idea']} — {item['when']}"
+                f"• {item.get('idea', 'Sans titre')} — "
+                f"{item.get('when', '?')} "
+                f"({item.get('status', 'pending')})"
                 for item in tasks
             )
 
@@ -137,8 +140,20 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif action == "stats":
         tasks = load_queue()
+        pending = sum(
+            1 for task in tasks
+            if task.get("status", "pending") == "pending"
+        )
+        done = sum(
+            1 for task in tasks
+            if task.get("status") == "done"
+        )
+
         await query.message.reply_text(
-            f"📊 STATISTIQUES\n\nTâches : {len(tasks)}",
+            f"📊 STATISTIQUES\n\n"
+            f"Tâches : {len(tasks)}\n"
+            f"En attente : {pending}\n"
+            f"Terminées : {done}",
             reply_markup=panel(),
         )
 
@@ -201,6 +216,7 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
             tasks.append({
                 "idea": "Nouvelle tâche",
                 "when": date.strftime("%Y-%m-%d %H:%M"),
+                "status": "pending",
             })
             save_queue(tasks)
 
@@ -222,6 +238,13 @@ def main():
         raise RuntimeError("Configure ton token dans config.py")
 
     app = Application.builder().token(BOT_TOKEN).build()
+
+    # Vérification des tâches programmées toutes les 30 secondes
+    app.job_queue.run_repeating(
+        check_due_tasks,
+        interval=30,
+        first=5,
+    )
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("id", get_id))
