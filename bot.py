@@ -1,6 +1,7 @@
 
 import json
 import logging
+import asyncio
 from pathlib import Path
 from datetime import datetime
 
@@ -16,6 +17,7 @@ from telegram.ext import (
 
 from config import BOT_TOKEN, ADMIN_CHAT_ID
 from scheduler import check_due_tasks
+from video_generator import generate_video
 
 logging.basicConfig(level=logging.INFO)
 
@@ -75,8 +77,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     await update.message.reply_text(
-        "⚫⚪ TOUCHLINE AUTOPOST\n\n"
-        "Bienvenue dans ton panel de gestion.",
+        "⚫⚪ TOUCHLINE AUTOPOST\n\nBienvenue dans ton panel.",
         reply_markup=panel(),
     )
 
@@ -114,15 +115,14 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "queue":
         tasks = load_queue()
 
-        if not tasks:
-            text = "📂 Aucune tâche enregistrée."
-        else:
-            text = "📂 TES TÂCHES\n\n" + "\n".join(
+        text = "📂 Aucune tâche enregistrée." if not tasks else (
+            "📂 TES TÂCHES\n\n" + "\n".join(
                 f"• {item.get('idea', 'Sans titre')} — "
                 f"{item.get('when', '?')} "
                 f"({item.get('status', 'pending')})"
                 for item in tasks
             )
+        )
 
         await query.message.reply_text(text, reply_markup=panel())
 
@@ -134,7 +134,7 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await query.message.reply_text(
             "AutoPost : " + ("ACTIVÉ" if enabled else "DÉSACTIVÉ")
-            + "\nLa publication TikTok nécessite encore son API officielle.",
+            + "\nLa publication TikTok officielle reste à connecter.",
             reply_markup=panel(),
         )
 
@@ -150,10 +150,8 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
         await query.message.reply_text(
-            f"📊 STATISTIQUES\n\n"
-            f"Tâches : {len(tasks)}\n"
-            f"En attente : {pending}\n"
-            f"Terminées : {done}",
+            f"📊 STATISTIQUES\n\nTâches : {len(tasks)}\n"
+            f"En attente : {pending}\nTerminées : {done}",
             reply_markup=panel(),
         )
 
@@ -190,17 +188,37 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif mode == "idea" and update.message.text:
-        idea = update.message.text.strip()
-        context.user_data.clear()
+        subject = update.message.text.strip()
+
+        if not subject:
+            await update.message.reply_text("Envoie un sujet valide.")
+            return
 
         await update.message.reply_text(
-            "🎬 CONCEPT VIDÉO\n\n"
-            f"Sujet : {idea}\n\n"
-            "Accroche : Attends, tu savais ça ?\n"
-            "Développement : raconte une histoire courte et captivante.\n"
-            "Conclusion : pose une question aux spectateurs.",
-            reply_markup=panel(),
+            "🎬 Génération de ta vidéo en cours..."
         )
+
+        try:
+            video_path = await asyncio.to_thread(
+                generate_video,
+                subject,
+            )
+
+            with open(video_path, "rb") as video:
+                await update.message.reply_video(
+                    video=video,
+                    caption="⚫⚪ Vidéo générée par Touchline Studio"
+                )
+
+        except Exception:
+            logging.exception("Erreur de génération vidéo")
+            await update.message.reply_text(
+                "❌ Impossible de générer la vidéo. "
+                "Vérifie les dépendances et FFmpeg."
+            )
+
+        finally:
+            context.user_data.clear()
 
     elif mode == "schedule" and update.message.text:
         try:
@@ -223,7 +241,7 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.clear()
 
             await update.message.reply_text(
-                "✅ Tâche enregistrée dans la file d'attente.",
+                "✅ Tâche enregistrée.",
                 reply_markup=panel(),
             )
 
@@ -234,12 +252,11 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def main():
-    if not BOT_TOKEN or BOT_TOKEN == "COLLE_ICI_TON_NOUVEAU_TOKEN":
-        raise RuntimeError("Configure ton token dans config.py")
+    if not BOT_TOKEN:
+        raise RuntimeError("Configure BOT_TOKEN dans config.py")
 
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Vérification des tâches programmées toutes les 30 secondes
     app.job_queue.run_repeating(
         check_due_tasks,
         interval=30,
