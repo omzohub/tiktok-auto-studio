@@ -1,6 +1,7 @@
 
 import os
 import re
+import base64
 import subprocess
 import textwrap
 from pathlib import Path
@@ -8,14 +9,17 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageDraw, ImageFont
 
+# FORMAT VIDEO
 WIDTH = 720
 HEIGHT = 1280
 DURATION = 3
 FPS = 30
 
+# DOSSIERS
 DATA_DIR = Path("data")
 FRAMES_DIR = DATA_DIR / "video_frames"
 
+# CLOUDFLARE
 ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
 MODEL = "@cf/black-forest-labs/flux-1-schnell"
@@ -37,7 +41,10 @@ def build_script(subject):
     return [
         ("INTRODUCTION", hook or f"Imagine : {topic}"),
         ("L'HISTOIRE", story or f"Découvrons l'histoire de {topic}."),
-        ("LE MOMENT FORT", f"Voici ce qu'il faut retenir sur {topic}."),
+        (
+            "LE MOMENT FORT",
+            f"Voici ce qu'il faut retenir sur {topic}."
+        ),
         ("ET TOI ?", ending or "Qu'en penses-tu ?"),
     ]
 
@@ -45,8 +52,7 @@ def build_script(subject):
 def generate_image(prompt, destination):
     if not ACCOUNT_ID or not API_TOKEN:
         raise RuntimeError(
-            "Ajoute CLOUDFLARE_ACCOUNT_ID et CLOUDFLARE_API_TOKEN "
-            "dans les secrets GitHub."
+            "Les secrets Cloudflare sont manquants."
         )
 
     url = (
@@ -66,14 +72,33 @@ def generate_image(prompt, destination):
 
     if not response.ok:
         raise RuntimeError(
-            f"Cloudflare a répondu {response.status_code}: "
+            f"Cloudflare erreur {response.status_code}: "
             f"{response.text[:500]}"
         )
 
-    if not response.content.startswith(b"\x89PNG"):
-        raise RuntimeError("La réponse reçue n'est pas une image PNG.")
+    try:
+        data = response.json()
+    except ValueError:
+        raise RuntimeError(
+            "Cloudflare a renvoyé une réponse illisible."
+        )
 
-    destination.write_bytes(response.content)
+    image_data = data.get("result", {}).get("image")
+
+    if not image_data:
+        raise RuntimeError(
+            "Cloudflare n'a pas renvoyé d'image."
+        )
+
+    try:
+        image_bytes = base64.b64decode(image_data)
+    except Exception as error:
+        raise RuntimeError(
+            "Impossible de décoder l'image reçue."
+        ) from error
+
+    destination.parent.mkdir(exist_ok=True, parents=True)
+    destination.write_bytes(image_bytes)
 
 
 def get_font(size, bold=False):
@@ -90,29 +115,39 @@ def get_font(size, bold=False):
 
 
 def make_scene(title, description, prompt, number, total):
-    image_path = FRAMES_DIR / f"background_{number}.png"
+    image_path = FRAMES_DIR / f"background_{number}.jpg"
 
     generate_image(prompt, image_path)
 
     image = Image.open(image_path).convert("RGB")
 
-    # Recadrage vertical pour TikTok
+    # RECADRAGE VERTICAL
     image_ratio = image.width / image.height
     target_ratio = WIDTH / HEIGHT
 
     if image_ratio > target_ratio:
         new_width = int(image.height * target_ratio)
         left = (image.width - new_width) // 2
-        image = image.crop((left, 0, left + new_width, image.height))
+        image = image.crop(
+            (left, 0, left + new_width, image.height)
+        )
     else:
         new_height = int(image.width / target_ratio)
         top = (image.height - new_height) // 2
-        image = image.crop((0, top, image.width, top + new_height))
+        image = image.crop(
+            (0, top, image.width, top + new_height)
+        )
 
     image = image.resize((WIDTH, HEIGHT))
     draw = ImageDraw.Draw(image, "RGBA")
 
-    draw.rectangle((0, 0, WIDTH, 220), fill=(10, 10, 20, 155))
+    # BANDEAU TITRE
+    draw.rectangle(
+        (0, 0, WIDTH, 220),
+        fill=(10, 10, 20, 155)
+    )
+
+    # BANDEAU TEXTE
     draw.rectangle(
         (0, 900, WIDTH, HEIGHT),
         fill=(10, 10, 20, 190)
@@ -157,6 +192,7 @@ def generate_video(subject, output="data/touchline_video.mp4"):
     topic = extract_section(subject, "Sujet") or subject.strip()
 
     for index, (title, description) in enumerate(scenes, start=1):
+
         prompt = (
             "Vertical cinematic 3D animated scene. "
             "A colorful blocky video game avatar, square head, "
@@ -177,10 +213,11 @@ def generate_video(subject, output="data/touchline_video.mp4"):
             len(scenes),
         )
 
-        path = FRAMES_DIR / f"scene_{index}.png"
-        image.save(path)
+        path = FRAMES_DIR / f"scene_{index}.jpg"
+        image.save(path, quality=95)
         frame_files.append(path)
 
+    # PREPARATION DU MONTAGE
     output_path = Path(output)
     output_path.parent.mkdir(exist_ok=True, parents=True)
 
@@ -193,8 +230,10 @@ def generate_video(subject, output="data/touchline_video.mp4"):
 
         file.write(f"file '{frame_files[-1].resolve()}'\n")
 
+    # EXPORT MP4
     command = [
-        "ffmpeg", "-y",
+        "ffmpeg",
+        "-y",
         "-f", "concat",
         "-safe", "0",
         "-i", str(concat_file),
